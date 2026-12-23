@@ -110,6 +110,18 @@ for _k in (2, 3, 4, 5, 6):
 REGISTRY["fcgs"] = ("signal", fcgs_features)
 
 
+def _language_model(name: str) -> Encoder:
+    def enc(seqs):
+        from .embeddings import lookup
+        return lookup(name, seqs)
+    return enc
+
+
+from .embeddings import MODELS as _LM  # noqa: E402  (no torch import at this point)
+for _name in _LM:
+    REGISTRY[_name] = ("language model", _language_model(_name))
+
+
 def encode(name: str, seqs: list[str]) -> np.ndarray:
     return REGISTRY[name][1](seqs)
 

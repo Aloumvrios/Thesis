@@ -1,0 +1,5 @@
+# Optional: DNA language-model embeddings (python -m repbench embed).
+# PyTorch with CUDA comes from the PyTorch index:
+#   pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0
+transformers==5.27.1

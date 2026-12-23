@@ -7,7 +7,8 @@ from repbench.splits import cv_splits, homology_groups
 SEQS = ["ACGTACGTAC", "TTTTGGGGCCAA", "GATTACA" * 3]
 
 
-@pytest.mark.parametrize("name", sorted(REGISTRY))
+@pytest.mark.parametrize("name", sorted(n for n, (fam, _) in REGISTRY.items()
+                                         if fam != "language model"))  # tested below
 def test_every_encoder_returns_finite_matrix(name):
     X = encode(name, SEQS)
     assert X.shape[0] == len(SEQS) and X.dtype == np.float32
@@ -47,3 +48,35 @@ def test_cv_splits_keep_groups_together():
     groups = np.arange(100) // 4
     for _, _, tr, te in cv_splits(y, groups, n_splits=5, n_repeats=2):
         assert not set(groups[tr]) & set(groups[te])
+
+
+def test_language_model_lookup_and_pooling(tmp_path, monkeypatch):
+    import pandas as pd
+    import torch
+    from repbench import config, embeddings
+    seqs = ["ACGTACGT", "GGGCCCAA", "TTTTACGA"]
+    pd.DataFrame({"seq": seqs, "label": ["a", "b", "a"]}).to_csv(tmp_path / "s.csv.gz", index=False)
+    (tmp_path / "embeddings").mkdir()
+    X = np.arange(6, dtype=np.float32).reshape(3, 2)
+    np.savez(tmp_path / "embeddings" / "nt500.npz", X=X, fingerprint=embeddings._fingerprint(seqs))
+    monkeypatch.setattr(config, "SEQUENCES", tmp_path / "s.csv.gz")
+    monkeypatch.setattr(config, "WORK", tmp_path)
+    monkeypatch.setattr(embeddings, "_CACHE", {})
+    from repbench.representations import encode, family
+    assert family("nt500") == "language model"
+    assert np.array_equal(encode("nt500", ["TTTTACGA", "ACGTACGT"]), X[[2, 0]])
+    h = torch.tensor([[[1., 1.], [3., 5.], [9., 9.]]])
+    assert torch.allclose(embeddings.masked_mean(h, torch.tensor([[0, 1, 1]])), torch.tensor([[6., 7.]]))
+
+
+def test_lookup_refuses_embeddings_of_other_sequences(tmp_path, monkeypatch):
+    import pandas as pd
+    from repbench import config, embeddings
+    pd.DataFrame({"seq": ["ACGT"], "label": ["a"]}).to_csv(tmp_path / "s.csv.gz", index=False)
+    (tmp_path / "embeddings").mkdir()
+    np.savez(tmp_path / "embeddings" / "nt500.npz", X=np.zeros((1, 2)), fingerprint="other")
+    monkeypatch.setattr(config, "SEQUENCES", tmp_path / "s.csv.gz")
+    monkeypatch.setattr(config, "WORK", tmp_path)
+    monkeypatch.setattr(embeddings, "_CACHE", {})
+    with pytest.raises(ValueError):
+        embeddings.lookup("nt500", ["ACGT"])

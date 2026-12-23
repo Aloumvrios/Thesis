@@ -202,10 +202,20 @@ def analyze(exp: Path, n_perm: int = 2000, seed: int = 0) -> str:
 
     # 4. picking the best representation for an unseen task
     best_name = max(res.index, key=lambda i: res.loc[i, "spearman"])
+    # fair fixed-choice baseline: the representation with the best mean gain on the
+    # *other* tasks (same leave-task-out folds), used for every held-out task
+    avg = np.zeros(len(df))
+    chosen = []
+    for tr, te in GroupKFold(n_splits=8).split(df, groups=df.task_id):
+        means = df.iloc[tr].groupby("representation").gain.mean()
+        chosen.append(means.idxmax())
+        avg[te] = df.representation.iloc[te].map(means).to_numpy()
+    fixed = "always the best-on-average representation (" + \
+        ", ".join(f"{r} in {chosen.count(r)}/8 folds" for r in sorted(set(chosen))) + ")"
     pick_rows = []
     for label, p in (("best model: " + " / ".join(best_name), preds[best_name]),
                      ("lowest n3 (1-NN probe)", -df["n3"].to_numpy()),
-                     ("always kmer4", (df.representation == "kmer4").astype(float).to_numpy())):
+                     (fixed, avg)):
         d = df.assign(p=p)
         top = d.loc[d.groupby("task_id").p.idxmax()]
         oracle = d.groupby("task_id").gain.max()
