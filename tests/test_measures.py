@@ -53,10 +53,24 @@ def test_wide_data_path_matches_direct_computation():
     rng = np.random.default_rng(3)
     y = np.repeat(["a", "b", "c"], 12)
     X = rng.normal(0, 1, (36, 80)) + (np.arange(36)[:, None] // 12) * 0.3
-    _, Z = M._prepare(X)
+    _, Z, _ = M._prepare(X)
     D, explained, Zr = M._gram_views(Z)
     from scipy.spatial.distance import pdist, squareform
     from sklearn.decomposition import PCA
     assert np.allclose(D, squareform(pdist(Z)), atol=1e-8)
     assert np.allclose(explained, PCA().fit(Z).explained_variance_ratio_[:len(explained)], atol=1e-8)
     assert M.linear_l2(Zr, y) == pytest.approx(M.linear_l2(Z, y), abs=1e-9)
+
+
+def test_moments_match_scipy():
+    from scipy.stats import kurtosis, skew
+    from repbench import measures as M
+    rng = np.random.default_rng(4)
+    X = rng.gamma(2.0, 1.0, (60, 7)).astype(np.float32)
+    X[:, 3] = 1.0  # constant column is dropped
+    Xk, Z, var = M._prepare(X)
+    out = M.statistical(Xk, Z, var)
+    X64 = np.delete(X, 3, axis=1).astype(np.float64)
+    assert out["skew"] == pytest.approx(np.mean(skew(X64, axis=0)), rel=1e-9)
+    assert out["kurt"] == pytest.approx(np.mean(kurtosis(X64, axis=0)), rel=1e-9)
+    assert out["sd"] == pytest.approx(np.sqrt(X64.var(0, ddof=1).mean()), rel=1e-9)

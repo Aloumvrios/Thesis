@@ -30,7 +30,6 @@ import numpy as np
 import pandas as pd
 from scipy.sparse.csgraph import minimum_spanning_tree
 from scipy.spatial.distance import pdist, squareform
-from scipy.stats import kurtosis, skew
 from sklearn.decomposition import PCA
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import balanced_accuracy_score
@@ -38,14 +37,25 @@ from sklearn.metrics import balanced_accuracy_score
 MAX_CORR_FEATURES = 400
 
 
-def _prepare(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    X = np.asarray(X, dtype=np.float64)
-    keep = X.std(axis=0) > 0
-    X = X[:, keep]
-    if X.shape[1] == 0:
-        X = np.zeros((len(X), 1))
-    Z = (X - X.mean(0)) / np.where(X.std(0) > 0, X.std(0), 1)
-    return X, Z
+def _prepare(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Drop constant columns; return (X, standardized Z, column variances).
+
+    X keeps its input precision (encoders give float32): the measures that use X only
+    compare values, so upcasting would only cost memory. Z and all sums are float64.
+    """
+    X = np.asarray(X)
+    if X.dtype not in (np.float32, np.float64):
+        X = X.astype(np.float64)
+    var = X.var(axis=0, dtype=np.float64)
+    keep = var > 0
+    if not keep.any():
+        X, var = np.zeros((len(X), 1)), np.zeros(1)
+        return X, X.copy(), var
+    X, var = X[:, keep], var[keep]
+    Z = X.astype(np.float64)  # the only float64 copy; standardized in place
+    Z -= X.mean(axis=0, dtype=np.float64)
+    Z /= np.sqrt(var)
+    return X, Z, var
 
 
 def fisher_f1(Z, y, classes):
@@ -62,9 +72,9 @@ def feature_efficiency_f3(X, y, classes):
         A, B = X[y == a], X[y == b]
         lo = np.maximum(A.min(0), B.min(0))
         hi = np.minimum(A.max(0), B.max(0))
-        P = np.vstack([A, B])
-        inside = (P >= lo) & (P <= hi)
-        vals.append(1 - (1 - inside.mean(0)).max())
+        inside = (((A >= lo) & (A <= hi)).sum(0) + ((B >= lo) & (B <= hi)).sum(0)) \
+            / (len(A) + len(B))
+        vals.append(1 - (1 - inside).max())
     return float(np.mean(vals))
 
 
@@ -110,15 +120,25 @@ def linear_l2(Z, y):
     return float(1 - balanced_accuracy_score(y, m.predict(Z)))
 
 
-def statistical(X):
+def statistical(X, Z, var, block: int = 2048):
+    """Feature-wise sd, skewness, kurtosis (as scipy, biased) and absolute correlations.
+
+    Skewness and kurtosis are the 3rd and 4th moments of the standardized columns,
+    computed in column blocks so no extra full-size array is made.
+    """
+    n = len(X)
+    m3, m4 = np.empty(Z.shape[1]), np.empty(Z.shape[1])
+    for b in range(0, Z.shape[1], block):
+        z2 = Z[:, b:b + block] ** 2
+        m3[b:b + block] = (z2 * Z[:, b:b + block]).mean(0)
+        m4[b:b + block] = (z2 * z2).mean(0)
     if X.shape[1] > MAX_CORR_FEATURES:  # most variable columns: order-invariant choice
-        order = np.lexsort((np.arange(X.shape[1]), -X.var(0)))
+        order = np.lexsort((np.arange(X.shape[1]), -var))
         Xs = X[:, np.sort(order[:MAX_CORR_FEATURES])]
     else:
         Xs = X
-    out = dict(sd=float(np.sqrt(X.var(0, ddof=1).mean())),
-               skew=float(np.nanmean(skew(X, axis=0))),
-               kurt=float(np.nanmean(kurtosis(X, axis=0))))
+    out = dict(sd=float(np.sqrt((var * n / (n - 1)).mean())),
+               skew=float(np.nanmean(m3)), kurt=float(np.nanmean(m4 - 3)))
     if Xs.shape[1] > 1:
         C = np.corrcoef(Xs, rowvar=False)
         v = np.abs(C[np.triu_indices_from(C, 1)])
@@ -134,15 +154,14 @@ def _gram_views(Z):
     Exact equivalents of pdist(Z), PCA().fit(Z) and Z itself (up to rotation), but fast
     when there are far more features than samples (padded positional encodings).
     """
-    Zc = Z - Z.mean(0)  # already centred; kept for safety
-    G = Zc @ Zc.T
+    G = Z @ Z.T  # Z is already centred
     sq = np.diag(G)
     D = np.sqrt(np.maximum(sq[:, None] + sq[None, :] - 2 * G, 0))
     np.fill_diagonal(D, 0)
     w, U = np.linalg.eigh(G)
     w, U = w[::-1], U[:, ::-1]
     keep = w > w[0] * 1e-10
-    scores = U[:, keep] * np.sqrt(w[keep])  # same geometry as Zc, rank(Zc) columns
+    scores = U[:, keep] * np.sqrt(w[keep])  # same geometry as Z, rank(Z) columns
     explained = w[keep] / w[keep].sum()
     return D, explained, scores
 
@@ -150,7 +169,7 @@ def _gram_views(Z):
 def compute_measures(X: np.ndarray, y) -> dict[str, float]:
     y = np.asarray(y)
     classes = np.unique(y)
-    X, Z = _prepare(X)
+    X, Z, var = _prepare(X)
     if Z.shape[1] > len(y):
         D, explained, Zr = _gram_views(Z)
     else:
@@ -164,7 +183,7 @@ def compute_measures(X: np.ndarray, y) -> dict[str, float]:
              id=twonn_id(D))
     m.update(neighbourhood(D, y))
     m.update(box_overlap(X, y, classes))
-    m.update(statistical(X))
+    m.update(statistical(X, Z, var))
     return {k: float(v) for k, v in m.items()}
 
 

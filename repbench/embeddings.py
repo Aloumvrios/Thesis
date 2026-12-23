@@ -42,11 +42,15 @@ def embed_sequences(seqs: list[str], model_id: str, layers: list[int],
                     log_every: int = 2000) -> dict[int, np.ndarray]:
     """Embed sequences with a frozen masked-LM; returns {layer: (n, hidden) float32}."""
     import torch
-    from transformers import AutoModelForMaskedLM, AutoTokenizer
+    from transformers import AutoModel, AutoTokenizer
 
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     tok = AutoTokenizer.from_pretrained(model_id)
-    model = AutoModelForMaskedLM.from_pretrained(model_id).to(device).eval()
+    # encoder only (the masked-LM output head is never used); 16-bit weights on the GPU
+    # halve memory and remove the separate 16-bit copies autocast would otherwise keep
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    model = AutoModel.from_pretrained(model_id, dtype=dtype, add_pooling_layer=False)
+    model = model.to(device).eval()
     limit = model.config.max_position_embeddings - 2
     ids = [tok(s, add_special_tokens=True)["input_ids"] for s in seqs]
     too_long = sum(len(i) > limit for i in ids)
@@ -64,10 +68,8 @@ def embed_sequences(seqs: list[str], model_id: str, layers: list[int],
             for r, j in enumerate(batch):
                 x[r, :len(ids[j])] = torch.tensor(ids[j])
             att = (x != tok.pad_token_id).long()
-            with torch.autocast(device_type=device, dtype=torch.float16,
-                                enabled=device == "cuda"):
-                hs = model(input_ids=x.to(device), attention_mask=att.to(device),
-                           output_hidden_states=True).hidden_states
+            hs = model(input_ids=x.to(device), attention_mask=att.to(device),
+                       output_hidden_states=True).hidden_states
             keep = att.clone()
             keep[:, 0] = 0  # drop CLS
             keep = keep.to(device)
