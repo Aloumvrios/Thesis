@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Derived data and results never go in git (the repo is public).
+# Their location is set by THESIS_WORK or the .thesis_work pointer file.
+.thesis_work
+work/
+*.arff
+*.fas
+mylog*.log
